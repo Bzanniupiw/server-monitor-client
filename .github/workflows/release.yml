@@ -1,0 +1,78 @@
+name: Build and Release Windows EXE
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Generate Windows ICO icon
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python packaging/make_icon.py
+
+      - name: Run test suite
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -v
+
+      - name: Build single-file EXE with PyInstaller
+        shell: pwsh
+        run: |
+          python -m PyInstaller --clean --noconfirm ServerMonitor.spec
+          if (-not (Test-Path -LiteralPath "dist\ServerMonitor.exe" -PathType Leaf)) {
+            throw "Expected dist\ServerMonitor.exe was not generated."
+          }
+
+      - name: Generate SHA-256 checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath "dist\ServerMonitor.exe").Hash.ToLowerInvariant()
+          "$hash  ServerMonitor.exe" | Set-Content -LiteralPath "dist\ServerMonitor.exe.sha256" -Encoding ascii
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ServerMonitor-Windows-x64
+          path: |
+            dist/ServerMonitor.exe
+            dist/ServerMonitor.exe.sha256
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          gh release create $tag `
+            dist/ServerMonitor.exe `
+            dist/ServerMonitor.exe.sha256 `
+            --title "ServerMonitor Client $tag" `
+            --generate-notes
